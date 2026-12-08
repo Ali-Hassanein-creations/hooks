@@ -9,7 +9,7 @@ A multi-tenant webhook delivery service with at-least-once guarantees, signed pa
 
 Your application sends an event once. The platform delivers it to every HTTP endpoint your customers have subscribed, even when those endpoints are slow, broken or down for hours. It signs every request so receivers can trust it, refuses to be turned against internal networks, and keeps an audit trail of every attempt.
 
-> **Status:** feature-complete. Ingest, the delivery worker, SSRF defence, signed payloads, secret rotation, rate limiting, a circuit breaker, a deliveries API with replay, Prometheus metrics, JSON logs and a small dashboard are all built and tested against real Postgres. What's left is listed in the [roadmap](#roadmap).
+> **Status:** feature-complete. Ingest, the delivery worker, SSRF defence, signed payloads, secret rotation, rate limiting, a circuit breaker, a deliveries API with replay, Prometheus metrics, JSON logs and a small dashboard are all built and tested against real Postgres. It isn't hosted anywhere: everything runs on your machine with Docker, following the [Quickstart](#quickstart).
 
 ## Contents
 
@@ -80,14 +80,33 @@ stateDiagram-v2
 
 ## Quickstart
 
-Requirements: Docker and Python (only to generate a key). First create a `.env` with a fresh encryption key; it's git-ignored, so the key never reaches the repo. Then one command starts Postgres, runs the migrations, and starts the API, a worker and a demo receiver.
+Everything runs locally in Docker; nothing needs an account or a server.
 
+**Requirements:** Docker Desktop (running), Git, and Python 3 (only used once, to generate a key).
+
+**0. Get the code and set up.** Create a `.env` with a fresh encryption key; it's git-ignored, so the key never reaches the repo. Then one command starts Postgres, runs the migrations, and starts the API, a worker and a demo receiver.
+
+macOS / Linux (bash):
 ```bash
+git clone https://github.com/Ali-Hassanein-creations/hooks.git && cd hooks
 echo "SECRET_ENCRYPTION_KEY=$(python -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" > .env
 docker compose up -d --build
 docker compose exec api python -m webhooks.cli create-tenant acme   # prints an API key, once
 export KEY=whk_...                                                    # paste it here
 ```
+
+Windows (PowerShell):
+```powershell
+git clone https://github.com/Ali-Hassanein-creations/hooks.git; cd hooks
+$k = python -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+"SECRET_ENCRYPTION_KEY=$k" | Set-Content -Encoding ascii .env
+docker compose up -d --build
+docker compose exec api python -m webhooks.cli create-tenant acme   # prints an API key, once
+$KEY = "whk_..."                                                      # paste it here
+```
+On Windows, the easiest way to run the `curl` examples below is in **Git Bash** (installed with Git), where they work as written after `export KEY=whk_...`. (Windows PowerShell mangles the quotes in the JSON bodies, so it isn't a good fit for them.)
+
+Check it's up: <http://localhost:8000/readyz> should say `{"status":"ready"}`.
 
 **1. Register an endpoint.** `http://receiver/hook` is the demo receiver inside the compose network.
 ```bash
@@ -147,7 +166,9 @@ curl localhost:8000/metrics
 
 **8. Open the dashboard** at <http://localhost:8000/dashboard> and paste the API key. It shows endpoint health and the latest deliveries, refreshes every 5 seconds, and has a Replay button on finished deliveries.
 
-Interactive API docs (Swagger UI) are at <http://localhost:8000/docs>. Stop everything with `docker compose down`, or `docker compose down -v` to also wipe the database.
+Interactive API docs (Swagger UI) are at <http://localhost:8000/docs>. It documents every route and its schemas; send authenticated requests with `curl` or use the dashboard.
+
+**9. Stop.** `docker compose down` stops everything and keeps the data; `docker compose down -v` also wipes the database. If you ever create a new `.env` key, run `down -v` once, because endpoint secrets encrypted with the old key can't be read with the new one.
 
 ## API reference
 
@@ -512,7 +533,7 @@ alembic revision -m "describe the change"    # then write upgrade() and downgrad
 
 ## Deploying
 
-Any host that runs containers and offers managed Postgres 16 works (Fly.io, Render, Railway, a VM with Docker). The image is the same for every role:
+**This project isn't hosted; it's meant to be run locally with the [Quickstart](#quickstart).** If you ever do deploy it, any host that runs containers and offers managed Postgres 16 works (Fly.io, Render, Railway, a VM with Docker). The image is the same for every role:
 
 | Role | Command | Instances |
 |---|---|---|
@@ -547,7 +568,7 @@ Checklist:
 - [x] Week 4: SSRF defence with DNS-rebinding pinning, HMAC signing, secret rotation, rate limiting
 - [x] Week 5: circuit breaker, `/v1/deliveries` with replay, Prometheus `/metrics`, JSON logs with `request_id`
 - [x] Week 6: a one-page dashboard showing endpoint health and a live delivery log
-- [ ] A public deployment (see [Deploying](#deploying); it needs a hosting account)
+- [ ] A public deployment: not planned for now; it runs locally (see [Deploying](#deploying) if that changes)
 - [ ] Load test (k6 or Locust), with deliveries per second and p50/p99 latency published here
 
 ## License
