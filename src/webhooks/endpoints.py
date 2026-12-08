@@ -59,6 +59,8 @@ class EndpointOut(BaseModel):
     event_types: EventTypes
     description: str | None
     status: str
+    consecutive_failures: int
+    circuit_open_until: datetime | None  # set while the circuit breaker pauses deliveries
     created_at: datetime
 
 
@@ -81,11 +83,11 @@ class EndpointPage(BaseModel):
     next_cursor: str | None
 
 
-def _encode_cursor(e: Endpoint) -> str:
+def encode_cursor(e: Endpoint | Delivery) -> str:
     return base64.urlsafe_b64encode(f"{e.created_at.isoformat()}|{e.id}".encode()).decode()
 
 
-def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
     try:
         ts, id_ = base64.urlsafe_b64decode(cursor).decode().split("|")
         return datetime.fromisoformat(ts), uuid.UUID(id_)
@@ -126,7 +128,7 @@ async def list_endpoints(
 ) -> EndpointPage:
     q = select(Endpoint).where(Endpoint.tenant_id == tenant, Endpoint.deleted_at.is_(None))
     if cursor:
-        q = q.where(tuple_(Endpoint.created_at, Endpoint.id) > _decode_cursor(cursor))
+        q = q.where(tuple_(Endpoint.created_at, Endpoint.id) > decode_cursor(cursor))
     rows = list(
         await session.scalars(q.order_by(Endpoint.created_at, Endpoint.id).limit(limit + 1))
     )
@@ -134,7 +136,7 @@ async def list_endpoints(
     rows = rows[:limit]
     return EndpointPage(
         data=[EndpointOut.model_validate(r) for r in rows],
-        next_cursor=_encode_cursor(rows[-1]) if more else None,
+        next_cursor=encode_cursor(rows[-1]) if more else None,
     )
 
 
@@ -155,6 +157,9 @@ async def update_endpoint(
         setattr(ep, field, value)
     if "status" in changes:
         ep.disabled_at = func.now() if changes["status"] == "disabled" else None
+    if changes.get("status") == "enabled":
+        # Setting "enabled" also closes the circuit: the tenant says the receiver is fixed.
+        ep.consecutive_failures, ep.circuit_open_until = 0, None
     await session.commit()
     await session.refresh(ep)
     return EndpointOut.model_validate(ep)

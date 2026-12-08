@@ -17,11 +17,11 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import func, text, update
+from sqlalchemy import case, func, text, update
 
-from webhooks import ssrf
+from webhooks import logs, ssrf
 from webhooks.db import Session, decrypt
-from webhooks.models import Delivery, DeliveryAttempt
+from webhooks.models import Delivery, DeliveryAttempt, Endpoint
 from webhooks.verify import sign
 
 log = logging.getLogger("webhooks.worker")
@@ -34,6 +34,9 @@ TOTAL_TIMEOUT = 15
 TIMEOUTS = httpx.Timeout(10, connect=3)
 MAX_STORED_BODY = 4096
 CONCURRENCY = int(os.environ.get("WORKER_CONCURRENCY", "10"))
+# Circuit breaker: this many failures in a row pause an endpoint for CIRCUIT_COOLDOWN seconds.
+CIRCUIT_THRESHOLD = 5
+CIRCUIT_COOLDOWN = 300
 
 # Claim = push next_attempt_at forward by the lease and count the attempt, in one statement.
 # SKIP LOCKED makes concurrent workers pass over each other's rows instead of queueing
@@ -44,6 +47,7 @@ WITH due AS (
     JOIN endpoints e ON e.id = d.endpoint_id
     WHERE d.status = 'pending' AND d.next_attempt_at <= now()
       AND e.status = 'enabled' AND e.deleted_at IS NULL
+      AND (e.circuit_open_until IS NULL OR e.circuit_open_until <= now())
     ORDER BY d.next_attempt_at
     LIMIT :batch
     FOR UPDATE OF d SKIP LOCKED
@@ -53,7 +57,8 @@ SET next_attempt_at = now() + make_interval(secs => :lease),
     attempt_count = d.attempt_count + 1
 FROM due, events ev, endpoints e
 WHERE d.id = due.id AND ev.id = d.event_id AND e.id = d.endpoint_id
-RETURNING d.id, d.tenant_id, d.attempt_count, ev.event_type, ev.payload, e.url,
+RETURNING d.id, d.tenant_id, d.endpoint_id, d.attempt_count, d.attempt_offset,
+          ev.event_type, ev.payload, e.url,
           e.secret_encrypted, e.previous_secret_encrypted,
           e.previous_secret_expires_at > now() AS previous_active
 """)
@@ -63,7 +68,9 @@ RETURNING d.id, d.tenant_id, d.attempt_count, ev.event_type, ev.payload, e.url,
 class Claimed:
     id: uuid.UUID
     tenant_id: uuid.UUID
+    endpoint_id: uuid.UUID
     attempt: int  # 1-based; also the fencing token for record()
+    offset: int  # attempt_count at the last replay
     event_type: str
     payload: Any
     url: str
@@ -97,7 +104,9 @@ async def claim(batch: int) -> list[Claimed]:
         Claimed(
             r.id,
             r.tenant_id,
+            r.endpoint_id,
             r.attempt_count,
+            r.attempt_offset,
             r.event_type,
             json.loads(r.payload) if isinstance(r.payload, str) else r.payload,
             r.url,
@@ -170,12 +179,13 @@ async def record(c: Claimed, r: Result) -> None:
                 error=r.error,
             )
         )
+        n = c.attempt - c.offset  # attempt number within this run (replay starts a new run)
         if r.ok:
             values: dict[str, Any] = {"status": "succeeded"}
-        elif r.blocked or c.attempt >= MAX_ATTEMPTS:
+        elif r.blocked or n >= MAX_ATTEMPTS:
             values = {"status": "dead_lettered"}
         else:
-            values = {"next_attempt_at": func.now() + timedelta(seconds=retry_delay(c.attempt))}
+            values = {"next_attempt_at": func.now() + timedelta(seconds=retry_delay(n))}
         # Fencing: if our lease lapsed and another worker re-claimed the row, attempt_count
         # has moved on and this update is a no-op. The attempt row above is still recorded,
         # because the request really was sent.
@@ -184,8 +194,40 @@ async def record(c: Claimed, r: Result) -> None:
             .where(Delivery.id == c.id, Delivery.attempt_count == c.attempt)
             .values(**values)
         )
+        # Endpoint health counts every real response, fenced or not: the request was sent.
+        failures = await session.scalar(_track_health(c.endpoint_id, r.ok))
         await session.commit()
-    log.info("delivery=%s attempt=%d status=%s error=%s", c.id, c.attempt, r.status, r.error)
+    fields = {"delivery_id": str(c.id), "attempt": c.attempt, "status": r.status, "error": r.error}
+    log.info("delivery attempt", extra=fields)
+    if failures == CIRCUIT_THRESHOLD:
+        log.warning("circuit opened", extra={"endpoint_id": str(c.endpoint_id)})
+
+
+def _track_health(endpoint_id: uuid.UUID, ok: bool) -> Any:
+    """Reset the failure streak on success; otherwise extend it, and (re)open the circuit
+    once it reaches the threshold. Atomic in SQL, so concurrent records can't lose a count."""
+    if ok:
+        values: dict[str, Any] = {"consecutive_failures": 0, "circuit_open_until": None}
+    else:
+        failures = Endpoint.consecutive_failures + 1
+        values = {
+            "consecutive_failures": failures,
+            # ponytail: half-open lets a whole batch through after the cooldown, not a single
+            # probe; add a probe lease if a recovering receiver can't take that burst
+            "circuit_open_until": case(
+                (
+                    failures >= CIRCUIT_THRESHOLD,
+                    func.now() + timedelta(seconds=CIRCUIT_COOLDOWN),
+                ),
+                else_=Endpoint.circuit_open_until,
+            ),
+        }
+    return (
+        update(Endpoint)
+        .where(Endpoint.id == endpoint_id)
+        .values(**values)
+        .returning(Endpoint.consecutive_failures)
+    )
 
 
 async def process(client: httpx.AsyncClient, c: Claimed) -> None:
@@ -199,7 +241,7 @@ async def run_once(client: httpx.AsyncClient, batch: int = CONCURRENCY) -> int:
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logs.setup()
     async with httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=False) as client:
         while True:
             try:

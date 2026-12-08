@@ -21,10 +21,10 @@ Success means a portfolio-grade system whose hard parts are built and proven by 
 | `ingest` | tenants, API keys, endpoints CRUD, idempotent `POST /v1/events` with transactional fan-out | none | **done** (see README) |
 | `delivery-worker` | claim due deliveries, POST them, record attempts, retry with jittered backoff, dead-letter | ingest | **done**, see [SPEC-delivery-worker.md](SPEC-delivery-worker.md) |
 | `security` | HMAC signing with timestamp, SSRF guard including DNS-rebinding pinning, secret rotation overlap, per-tenant ingest rate limit | delivery-worker | **done**, see [SPEC-security.md](SPEC-security.md) |
-| `operations` | circuit breaker, `/v1/deliveries` API and replay, Prometheus `/metrics`, JSON logs with request_id, public deploy | delivery-worker | **next** |
-| `dashboard` | one page of endpoint health and a live delivery log (optional; cut first) | operations | planned |
+| `operations` | circuit breaker, `/v1/deliveries` API and replay, Prometheus `/metrics`, JSON logs with request_id | delivery-worker | **done**, see [SPEC-operations.md](SPEC-operations.md) |
+| `dashboard` | one page of endpoint health and a live delivery log | operations | **done** (in SPEC-operations.md) |
 
-Build order: ingest → delivery-worker → security → operations → dashboard. ingest, delivery-worker and security are done; operations is next.
+Build order: ingest → delivery-worker → security → operations → dashboard. All five are done. A public deploy needs a hosting account and is left to the owner (README → Deploying).
 
 security and operations both depend only on delivery-worker. security goes first because it is what sets the project apart.
 
@@ -52,7 +52,7 @@ New mig:    alembic revision -m "..."        # hand-written; env.py has no autog
 
 ## Project structure
 ```
-src/webhooks/     one module per concern: db, models, auth, endpoints (router+schemas), events, main, cli
+src/webhooks/     one module per concern: db, models, auth, endpoints, events, deliveries, worker, ssrf, verify, metrics, logs, main, cli; static/ holds the dashboard
 migrations/       numbered, hand-written, each with a working downgrade
 tests/            integration tests over real Postgres; conftest sets env before importing the app
 docs/engineering-log.md   what broke and why, per session
@@ -98,7 +98,7 @@ async def _get(session: DbSession, tenant: uuid.UUID, id: uuid.UUID) -> Endpoint
   - Changing CI.
   - Deploying anywhere.
 - **Never:**
-  - Commit real secrets. The compose Fernet key is the one labelled dev-only exception.
+  - Commit real secrets. The encryption key lives in a git-ignored `.env`; `.env.example` shows the format.
   - Hold a DB transaction open across outbound HTTP.
   - Follow redirects.
   - Store unbounded response bodies.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhooks dashboard</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; font-size: .9rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8884; }
+  code { font-size: .85rem; }
+  .ok { color: #1a7f37; } .bad { color: #cf222e; } .wait { color: #9a6700; }
+  form { display: flex; gap: .5rem; margin-bottom: 1.5rem; }
+  input { flex: 1; padding: .4rem; font-family: monospace; }
+  #error { color: #cf222e; }
+</style>
+</head>
+<body>
+<h1>Webhooks dashboard</h1>
+<form id="login">
+  <label for="key" hidden>API key</label>
+  <input id="key" type="password" placeholder="whk_… API key (kept in this tab only)" autocomplete="off">
+  <button>Show</button>
+  <button type="button" id="logout">Forget key</button>
+</form>
+<p id="error" role="alert"></p>
+<h2>Endpoints</h2>
+<table>
+  <thead><tr><th>URL</th><th>Status</th><th>Circuit</th><th>Failures in a row</th></tr></thead>
+  <tbody id="endpoints"></tbody>
+</table>
+<h2>Recent deliveries <small>(refreshes every 5s)</small></h2>
+<table>
+  <thead><tr><th>Created</th><th>Endpoint</th><th>Event</th><th>Status</th><th>Attempts</th><th>Next attempt</th><th></th></tr></thead>
+  <tbody id="deliveries"></tbody>
+</table>
+<script src="/dashboard.js"></script>
+</body>
+</html>

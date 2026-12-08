@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import any_, func, insert, literal, select, text
 
 from webhooks.auth import DbSession, TenantId
+from webhooks.deliveries import DeliveryOut
 from webhooks.models import Delivery, Endpoint, Event
 
 router = APIRouter(prefix="/v1/events", tags=["events"])
@@ -41,15 +42,6 @@ class EventOut(BaseModel):
     event_type: str
     payload: dict[str, Any]
     created_at: datetime
-
-
-class DeliveryOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: uuid.UUID
-    endpoint_id: uuid.UUID
-    status: str
-    attempt_count: int
-    next_attempt_at: datetime
 
 
 class EventDetail(EventOut):
