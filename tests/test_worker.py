@@ -47,9 +47,11 @@ async def _attempts() -> list[DeliveryAttempt]:
 
 
 async def _make_due() -> None:
-    """Time travel: make every pending delivery due now, skipping the backoff wait."""
+    """Time travel: make every pending delivery due now, skipping the backoff wait and any
+    circuit-breaker cooldown."""
     async with Session() as s:
         await s.execute(text("UPDATE deliveries SET next_attempt_at = now() - interval '1 second'"))
+        await s.execute(text("UPDATE endpoints SET circuit_open_until = NULL"))
         await s.commit()
 
 

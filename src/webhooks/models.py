@@ -67,6 +67,10 @@ class Endpoint(Base):
     previous_secret_expires_at: Mapped[datetime | None]
     event_types: Mapped[list[str]] = mapped_column(ARRAY(Text))
     status: Mapped[str] = mapped_column(String(16), server_default="enabled")
+    # Circuit breaker: while circuit_open_until is in the future the worker skips this
+    # endpoint, so a receiver that is down doesn't burn every delivery's retry budget.
+    consecutive_failures: Mapped[int] = mapped_column(Integer, server_default="0")
+    circuit_open_until: Mapped[datetime | None]
     created_at: Mapped[datetime] = _now()
     disabled_at: Mapped[datetime | None]
     deleted_at: Mapped[datetime | None]
@@ -96,6 +100,7 @@ class Delivery(Base):
             "next_attempt_at",
             postgresql_where=text("status = 'pending'"),
         ),
+        Index("ix_deliveries_tenant_cursor", "tenant_id", "created_at", "id"),
     )
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
@@ -103,6 +108,8 @@ class Delivery(Base):
     endpoint_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("endpoints.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), server_default="pending")
     attempt_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    # attempt_count at the last replay; attempts in the current run = count - offset.
+    attempt_offset: Mapped[int] = mapped_column(Integer, server_default="0")
     # Doubles as the worker's lease: claiming a row pushes it forward (see worker.CLAIM).
     next_attempt_at: Mapped[datetime] = _now()
     created_at: Mapped[datetime] = _now()

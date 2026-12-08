@@ -38,3 +38,12 @@
 - **Fix:** compose now reads the key from a git-ignored `.env` and refuses to start without one (`${SECRET_ENCRYPTION_KEY:?…}`). `.env.example` and the README quickstart give a one-line, standard-library command to generate a fresh key.
 - **History:** the old key is still in earlier commits. Rewriting public history isn't worth it for a key that protects nothing; it must simply never be used anywhere.
 - **Gotcha:** a database encrypted with the old key can't decrypt its endpoint secrets with a new one. For the demo that means `docker compose down -v` once; for a real deployment, rotate by listing both keys (new first) until secrets are re-encrypted.
+
+## 2026-12-08 — weeks 5–6: operations and dashboard
+
+- **Circuit breaker state lives on the endpoint row.** Updated in the same transaction as the attempt, with `consecutive_failures + 1` in SQL so two workers finishing at once can't both read 4 and write 5. The health update runs even when the fencing check makes the delivery update a no-op: the request was really sent, so its result is real evidence about the endpoint.
+- **Replay needed a retry budget.** Reusing the row keeps `X-Webhook-Id` stable, but `attempt_count` is already 7 on a dead-lettered delivery, so the first failure after a replay dead-lettered it again. Resetting the count would collide with `UNIQUE (delivery_id, attempt_number)` in the audit table. `attempt_offset` fixes both; the test fails without it.
+- **Test time travel had to learn about the circuit.** The existing dead-letter test fails one endpoint 7 times in a row, which now opens the circuit after 5. `_make_due()` skips the cooldown as well as the backoff, which is what "time travel" meant all along.
+- **`logs.setup()` runs in the app lifespan, not at import.** `basicConfig(force=True)` at import would remove pytest's capture handler.
+- **httpx logs every request URL at INFO.** Receiver URLs can contain tokens, so that logger is set to WARNING.
+- **Docker check:** migration 0006 round-tripped; a replay went out as attempt 2; with the receiver on 500, five events opened the circuit at exactly the fifth failure and the metric showed 1; `PATCH status=enabled` closed it and the backlog drained.
